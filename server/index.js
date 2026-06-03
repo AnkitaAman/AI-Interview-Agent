@@ -13,6 +13,7 @@ const app = express();
 // CORS configuration
 const allowedOrigins = [
   process.env.FRONTEND_URL || 'http://localhost:5173',
+  'https://ai-interview-agent-five.vercel.app',
   'http://localhost:5173',
   'http://localhost:5174',
 ];
