@@ -1,55 +1,147 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BsRobot } from 'react-icons/bs';
 import { IoSparkles } from 'react-icons/io5';
 import { motion } from 'motion/react';
 import { FcGoogle } from 'react-icons/fc';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, provider } from '../utils/firebase';
 import { useDispatch } from 'react-redux';
 import { setUserData } from '../redux/userSlice.js';
 import api from '../utils/api.js';
 import { useNavigate } from 'react-router-dom';
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+
+const loadGoogleIdentityScript = () =>
+  new Promise((resolve, reject) => {
+    const existingScript = document.getElementById('google-identity-script');
+    if (existingScript) {
+      if (window.google?.accounts?.oauth2) {
+        resolve();
+        return;
+      }
+      existingScript.addEventListener('load', () => resolve(), { once: true });
+      existingScript.addEventListener(
+        'error',
+        () => reject(new Error('Google Identity Services failed to load.')),
+        { once: true },
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.id = 'google-identity-script';
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Google Identity Services failed to load.'));
+    document.head.appendChild(script);
+  });
 
 function Auth({ isModel = false }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
+  const codeClientRef = useRef(null);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const initGoogleClient = async () => {
+      if (!GOOGLE_CLIENT_ID) {
+        if (isMounted) {
+          setAuthError('Missing VITE_GOOGLE_CLIENT_ID in your client environment.');
+        }
+        return;
+      }
+
+      try {
+        await loadGoogleIdentityScript();
+        if (!isMounted) return;
+        if (!window.google?.accounts?.oauth2) {
+          setAuthError('Google Identity Services failed to initialize.');
+          return;
+        }
+
+        codeClientRef.current = window.google.accounts.oauth2.initCodeClient({
+          client_id: GOOGLE_CLIENT_ID,
+          scope: 'openid email profile',
+          ux_mode: 'popup',
+          callback: async (codeResponse) => {
+            if (!isMounted) return;
+            if (codeResponse.error) {
+              setAuthError(
+                codeResponse.error === 'popup_closed_by_user'
+                  ? 'Google sign-in was closed. Please try again.'
+                  : 'Google sign-in failed. Please try again.',
+              );
+              setIsSigningIn(false);
+              return;
+            }
+
+            const { code } = codeResponse;
+            if (!code) {
+              setAuthError('Google sign-in failed. Please try again.');
+              setIsSigningIn(false);
+              return;
+            }
+
+            try {
+              const result = await api.post('/api/auth/google', {
+                code,
+                redirectUri: window.location.origin,
+              });
+              const token = result?.data?.token;
+              const currentUser = result?.data?.user;
+
+              if (token) {
+                localStorage.setItem('token', token);
+              }
+              dispatch(setUserData(currentUser || null));
+              navigate('/');
+            } catch (error) {
+              console.error('Google login failed:', error);
+              setAuthError(
+                error?.response?.data?.message ||
+                  error.message ||
+                  'Google login failed. Please try again.',
+              );
+              dispatch(setUserData(null));
+            } finally {
+              setIsSigningIn(false);
+            }
+          },
+        });
+      } catch (error) {
+        if (isMounted) {
+          setAuthError(error.message || 'Google Identity Services failed to load.');
+        }
+      }
+    };
+
+    initGoogleClient();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [dispatch, navigate]);
 
   const handleGoogleAuth = async () => {
     if (isSigningIn) return;
+    if (!codeClientRef.current) {
+      setAuthError('Google sign-in is not ready yet. Please try again.');
+      return;
+    }
 
     try {
       setIsSigningIn(true);
       setAuthError('');
-      provider.setCustomParameters({ prompt: 'select_account' });
-
-      const response = await signInWithPopup(auth, provider);
-
-      const user = response.user;
-
-      const name = user.displayName;
-      const email = user.email;
-
-      const result = await api.post('/api/auth/google', { name, email });
-      const token = result?.data?.token;
-      const currentUser = result?.data?.user;
-
-      if (token) {
-        localStorage.setItem('token', token);
-      }
-      dispatch(setUserData(currentUser || null));
-      navigate('/');
+      codeClientRef.current.requestCode();
     } catch (error) {
-      console.error('Google login failed:', error.code || error.message, error);
-      setAuthError(
-        error.code === 'auth/invalid-continue-uri'
-          ? 'Firebase rejected this app URL. Add localhost, without a port, in Firebase Authentication authorized domains and confirm your Firebase project ID/auth domain match your .env.'
-          : error.message || 'Google login failed. Please try again.',
-      );
-      dispatch(setUserData(null));
-    } finally {
+      console.error('Google login failed:', error);
+      setAuthError(error.message || 'Google login failed. Please try again.');
       setIsSigningIn(false);
+      dispatch(setUserData(null));
     }
   };
 

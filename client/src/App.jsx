@@ -10,8 +10,6 @@ import InterviewReport from './pages/InterviewReport';
 import Pricing from './pages/Pricing.jsx';
 import api from './utils/api.js';
 
-
-
 function App() {
   const dispatch = useDispatch();
 

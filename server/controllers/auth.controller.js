@@ -1,13 +1,64 @@
-// This file contains the authentication controller functions for handling Google authentication and logout. It imports the necessary modules and defines two main functions: GoogleAuth for handling Google login and logOut for handling user logout. The GoogleAuth function checks if a user with the provided email exists in the database, creates a new user if not, generates a token, and sets it as a cookie. The logOut function clears the token cookie to log the user out. Both functions handle errors and return appropriate responses.
+// This file contains the authentication controller functions for handling Google authentication and logout. It imports the necessary modules and defines two main functions: GoogleAuth for handling Google login and logOut for handling user logout. The GoogleAuth function exchanges an OAuth code for tokens, verifies the ID token, upserts the user, generates a JWT, and returns it in the response. The logOut function clears the token cookie to log the user out. Both functions handle errors and return appropriate responses.
 
+import { OAuth2Client } from 'google-auth-library';
 import genToken from '../config/token.js';
 import User from '../models/user.model.js';
 
+const getAllowedRedirectUris = () =>
+  [process.env.FRONTEND_URL, 'http://localhost:5173', 'http://localhost:5174'].filter(Boolean);
+
+const resolveRedirectUri = (candidate) => {
+  const allowedRedirectUris = getAllowedRedirectUris();
+  if (candidate && allowedRedirectUris.includes(candidate)) {
+    return candidate;
+  }
+  return allowedRedirectUris[0];
+};
+
 // Login function for Google authentication
-// This function handles the Google authentication process. It receives the user's name and email from the request body, checks if a user with the provided email already exists in the database, and creates a new user if it doesn't exist. Then, it generates a token for the user and sets it as a cookie in the response. Finally, it returns the user information and token in the response. If any errors occur during this process, it catches the error and returns an appropriate error message.
+// This function handles the Google authentication process. It receives an OAuth code from the client, exchanges it for tokens, verifies the ID token, and upserts the user record. Then, it generates a token for the user and sets it as a cookie in the response. Finally, it returns the user information and token in the response. If any errors occur during this process, it catches the error and returns an appropriate error message.
 export const GoogleAuth = async (req, res) => {
   try {
-    const { name, email } = req.body;
+    const { code, redirectUri } = req.body;
+    if (!code) {
+      return res.status(400).json({ message: 'Missing Google auth code.' });
+    }
+
+    const googleClientId = process.env.GOOGLE_CLIENT_ID;
+    const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    if (!googleClientId || !googleClientSecret) {
+      return res.status(500).json({ message: 'Google OAuth server configuration missing.' });
+    }
+
+    const resolvedRedirectUri = resolveRedirectUri(redirectUri);
+    if (!resolvedRedirectUri) {
+      return res.status(400).json({ message: 'Invalid redirect URI.' });
+    }
+
+    const oauthClient = new OAuth2Client(googleClientId, googleClientSecret, resolvedRedirectUri);
+    const { tokens } = await oauthClient.getToken({
+      code,
+      redirect_uri: resolvedRedirectUri,
+    });
+
+    if (!tokens?.id_token) {
+      return res.status(401).json({ message: 'Google auth failed: missing ID token.' });
+    }
+
+    const ticket = await oauthClient.verifyIdToken({
+      idToken: tokens.id_token,
+      audience: googleClientId,
+    });
+    const payload = ticket.getPayload();
+    const email = payload?.email;
+    const name = payload?.name || payload?.given_name || 'User';
+    if (!email) {
+      return res.status(401).json({ message: 'Google auth failed: email not available.' });
+    }
+    if (payload?.email_verified === false) {
+      return res.status(401).json({ message: 'Google auth failed: email not verified.' });
+    }
+
     let user = await User.findOne({ email });
     if (!user) {
       user = await User.create({
